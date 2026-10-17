@@ -115,6 +115,29 @@ nav button.on{color:var(--accent)}
 .exdesc{font-size:.88rem;line-height:1.5;margin:8px 0;white-space:pre-line}
 .exerw{font-size:.85rem;line-height:1.45;background:var(--accent-soft);color:var(--accent);border-radius:9px;padding:8px 10px;margin:8px 0}
 .backrow{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+/* Trainingsplanung */
+select{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-size:1rem;font-family:inherit}
+details summary{padding:4px 0}
+.mv{display:flex;gap:4px;flex:0 0 auto}
+.mv .btn{padding:7px 9px}
+.mv .btn:disabled{opacity:.35}
+.overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:40;align-items:flex-end;justify-content:center}
+.overlay.show{display:flex}
+.sheet{background:var(--bg);width:100%;max-width:640px;max-height:88vh;border-radius:18px 18px 0 0;padding:14px;
+  padding-bottom:calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+.sheethead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sheet>*{flex-shrink:0}
+.sheet>.sheetlist{flex-shrink:1}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.chip{flex:0 0 auto;padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:.8rem;font-weight:600;white-space:nowrap}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.sheetlist{overflow-y:auto;flex:1;min-height:0;background:var(--card);border:1px solid var(--border);border-radius:12px}
+.sheetgrp{position:sticky;top:0;background:var(--accent-soft);color:var(--accent);font-size:.75rem;font-weight:700;padding:5px 12px}
+.pkitem{display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;text-align:left;
+  padding:11px 12px;border:none;border-bottom:1px solid var(--border);background:none;color:var(--text);font-size:.9rem}
+.pkitem b{color:var(--accent);font-size:1.1rem}
+.pkitem.have{color:var(--muted)}
+.pkitem.have b{color:var(--green)}
 </style>
 </head>
 <body>
@@ -122,10 +145,12 @@ nav button.on{color:var(--accent)}
 <main id="view"></main>
 <nav id="nav">
   <button data-v="events" onclick="go('events')"><span class="nico">📋</span>Ereignisse</button>
+  <button data-v="planung" onclick="go('planung')"><span class="nico">📝</span>Planung</button>
   <button data-v="einheiten" onclick="go('einheiten')"><span class="nico">🗂</span>Einheiten</button>
   <button data-v="stats" onclick="go('stats')"><span class="nico">📊</span>Statistik</button>
   <button data-v="kader" onclick="go('kader')"><span class="nico">👥</span>Kader</button>
 </nav>
+<div id="picker" class="overlay"></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -136,8 +161,8 @@ const TAGE = ["Sonntag","Montag","Dienstag","Mittwoch","Donnerstag","Freitag","S
 
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 function load(){
-  try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.players)){ if(!s.units) s.units = {}; return s; } }catch(e){}
-  return { players: DEFAULT_PLAYERS.map(n => ({id:uid(), name:n, active:true})), events: [], units: {} };
+  try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.players)){ if(!s.units) s.units = {}; if(!s.plans) s.plans = []; return s; } }catch(e){}
+  return { players: DEFAULT_PLAYERS.map(n => ({id:uid(), name:n, active:true})), events: [], units: {}, plans: [] };
 }
 function persist(){ localStorage.setItem(KEY, JSON.stringify(state)); }
 
@@ -172,15 +197,18 @@ function go(v){
     // Formular verlassen ohne Speichern
     draft = null;
   }
+  if(view === "plan" && v !== "plan") pdraft = null;
   view = v; render(); window.scrollTo(0,0);
 }
 function render(){
   document.querySelectorAll("nav button").forEach(b => {
     b.classList.toggle("on", b.dataset.v === view || (b.dataset.v === "events" && (view === "spiel" || view === "training"))
-      || (b.dataset.v === "einheiten" && view === "unit"));
+      || (b.dataset.v === "einheiten" && view === "unit") || (b.dataset.v === "planung" && view === "plan"));
   });
   const el = document.getElementById("view");
   if(view === "events") el.innerHTML = eventsView();
+  else if(view === "planung") el.innerHTML = planungView();
+  else if(view === "plan") el.innerHTML = planForm();
   else if(view === "einheiten") el.innerHTML = einheitenView();
   else if(view === "unit") el.innerHTML = unitView();
   else if(view === "stats") el.innerHTML = statsView();
@@ -382,12 +410,12 @@ function spSummary(s){
 }
 
 /* ---------- Trainings-Formular ---------- */
-function newTraining(){
+function blankTraining(){
   draft = {id:uid(), type:"training", date:today(), bewertung:0, gut:"", schlecht:"", spieler:{},
     uebungen:[blankUeb(), blankUeb(), blankUeb()]};
   activePlayers().forEach(p => draft.spieler[p.id] = {anw:"A", bew:0, notiz:""});
-  go("training");
 }
+function newTraining(){ blankTraining(); go("training"); }
 function trainingForm(){
   const d = draft;
   const isNew = !state.events.some(e => e.id === d.id);
@@ -397,6 +425,13 @@ function trainingForm(){
   <div class="card">
     <label>Datum</label>
     <input type="date" value="${esc(d.date)}" oninput="draft.date=this.value">
+    ${d.ziel ? `<label>Schwerpunkt aus der Planung</label><div style="font-weight:700">📝 ${esc(d.ziel)}</div>` : ""}
+    ${isNew && state.plans.length ? `<label>Aus Trainingsplanung laden</label>
+    <select onchange="applyPlanFromForm(this.value)">
+      <option value="">– keine –</option>
+      ${[...state.plans].sort((a,b) => (b.date||"").localeCompare(a.date||"")).map(p =>
+        `<option value="${p.id}" ${d.planId === p.id ? "selected" : ""}>${esc(fmtDateShort(p.date))} · ${esc(p.titel || "Ohne Schwerpunkt")}</option>`).join("")}
+    </select>` : ""}
   </div>
 
   <h2>Anwesenheit &amp; Bewertung</h2>
@@ -456,11 +491,12 @@ function setGBew(n){
 }
 
 /* Übungen im Training (max. 9 Felder) */
-const MAX_UEB = 9;
+const MAX_UEB = 16;
 function blankUeb(){ return {name:"", bew:0, notiz:""}; }
 function uebNameSuggestions(){
   const names = new Set();
   if(typeof UNITS !== "undefined") UNITS.forEach(u => u.ex.forEach(e => names.add(e.name.replace(/^[0-9a-z]+ · /i, "").trim())));
+  if(typeof KATALOG !== "undefined") KATALOG.forEach(k => k[2].forEach(n => names.add(n)));
   state.events.forEach(ev => (ev.uebungen || []).forEach(u => { if(u.name) names.add(u.name); }));
   return [...names].sort((a,b) => a.localeCompare(b, "de"));
 }
@@ -472,11 +508,14 @@ function uebungenHtml(){
 }
 function uebRow(i){
   const u = draft.uebungen[i];
+  const ph = u.phase ? phaseOf(u.phase) : null;
   return `<div class="prow" id="ueb-${i}">
+    ${ph ? `<div class="muted" style="font-size:.75rem">${esc(ph.nr)} · ${esc(ph.name)}</div>` : ""}
     <div class="row">
       <input type="text" list="uebnames" placeholder="Übung ${i+1}" value="${esc(u.name)}" oninput="draft.uebungen[${i}].name=this.value">
       <button class="btn danger small" style="flex:0 0 auto" onclick="delUeb(${i})" aria-label="Übung entfernen">✕</button>
     </div>
+    ${u.erw ? `<div class="exerw" style="margin:6px 0 0">💡 Erwartung: ${esc(u.erw)}</div>` : ""}
     <div class="row" style="margin-top:6px">
       <div class="stars" style="flex:0 0 auto">${[1,2,3,4,5].map(n =>
         `<button class="${u.bew >= n ? 'on' : ''}" onclick="setUebBew(${i},${n})">★</button>`).join("")}</div>
@@ -610,7 +649,7 @@ function mdTraining(ev){
 |------|---------|
 | **Datum** | ${fmtDate(ev.date)} |
 | **Trainingsbewertung** | ${ev.bewertung ? stars(ev.bewertung) + ` (${ev.bewertung}/5)` : "–"} |
-| **Anwesend** | ${groups.A.length} von ${gesamt} |
+${ev.ziel ? `| **Schwerpunkt** | ${mdName(ev.ziel)} |\n` : ""}| **Anwesend** | ${groups.A.length} von ${gesamt} |
 
 ---
 
@@ -629,9 +668,11 @@ ${mdBewTable(groups.A)}
 `;
   const ueb = ev.uebungen || [];
   if(ueb.length){
-    md += `| # | Übung | Wie hat's funktioniert? | Notiz |\n|---|---|---|---|\n`;
+    const hasPh = ueb.some(u => u.phase), hasErw = ueb.some(u => u.erw);
+    md += `| # |${hasPh ? " Phase |" : ""} Übung |${hasErw ? " Erwartung |" : ""} Wie hat's funktioniert? | Notiz |\n|---|${hasPh ? "---|" : ""}---|${hasErw ? "---|" : ""}---|---|\n`;
     ueb.forEach((u, i) => {
-      md += `| ${i+1} | ${mdName(u.name)} | ${u.bew ? stars(u.bew) + ` (${u.bew})` : "–"} | ${mdName(u.notiz) || "–"} |\n`;
+      const ph = u.phase ? phaseOf(u.phase) : null;
+      md += `| ${i+1} |${hasPh ? ` ${ph ? ph.name : "–"} |` : ""} ${mdName(u.name)} |${hasErw ? ` ${mdName(u.erw) || "–"} |` : ""} ${u.bew ? stars(u.bew) + ` (${u.bew})` : "–"} | ${mdName(u.notiz) || "–"} |\n`;
     });
   } else {
     md += `*Keine Übungen erfasst.*\n`;
@@ -1151,11 +1192,298 @@ function backupImport(input){
       const s = JSON.parse(r.result);
       if(!s || !Array.isArray(s.players) || !Array.isArray(s.events)) throw new Error("bad");
       if(!confirm(`Backup mit ${s.players.length} Spielerinnen und ${s.events.length} Ereignissen importieren? Aktuelle Daten werden ersetzt.`)) return;
+      if(!s.units) s.units = {};
+      if(!s.plans) s.plans = [];
       state = s; persist(); render(); toast("Backup importiert ✓");
     }catch(e){ toast("Ungültige Backup-Datei"); }
   };
   r.readAsText(f);
   input.value = "";
+}
+
+/* ---------- Trainingsplanung ---------- */
+/* Übungskatalog (nur Namen) aus dem Second Brain: 30 - Ressourcen/Handball/Übungen/01–11. [Nr, Kategorie, Übungen] */
+const KATALOG = [["02","Aufwärmen",["236-1 Einlaufen mit rollenden Reifen","239-1 Einlaufen mit Zweierpass und lockeren Würfen","252-1 Einlaufen mit Prellen und Hütchenfarben-Kommando","266-1 Einlaufen im Zweierteam mit Passposition und Hallenwechsel","277-1 Einlaufen mit Ball im Zweierteam und Abfangen","287-1 Einlaufen im Konter zu zweit","296-1 Einlaufen mit Passvarianten und wachsendem Abstand","302-1 Einlaufen mit Reifen-Prellen und Slalom","316-1 Einlaufen mit Reifenfarbe als Kommando","346-1 Einlaufen mit wechselnden Spielgeräten","354-1 Einlaufen auf den Hallenlinien mit Handball und Tennisball","359-1 Einlaufen mit Prellen im Kreis und Stationswechsel","442-1 Einlaufen mit Ball und Reifen","462-1 Einlaufen mit Nachahmen im Zweierteam","489-1 Reifenreihe mit Farbplättchen-Laufaufgaben","510-1 Slalom-Prellen und Passen zwischen vier Reihen","582-1 Punktespiel mit Turnkasten und Turnkisten","ABW1-1 Einlaufen mit Paarpass und Richtungswechsel","ABW2-1 Einlaufen mit Nachmachen der Laufbewegung","ABW3-1 Einlaufen in Dreiergruppen mit Richtungsvorgabe","ABW4-1 Einlaufen mit Schattenlaufen und Passvarianten","ABW5-1 Einlaufen im Sechsmeterraum mit Herausdrängen","ABW6-1 Einlaufen mit Gleichgewichts- und Zieh-Duellen","AN1-1 Einlaufen mit Leader-Wechsel","AN2-1 Einlaufen im Neunmeterkreis mit Pass und Kraftaufgabe","AN3-1 Einlaufen mit Prellvarianten und Passpaaren","AN4-1 Einlaufen mit nummerierter Passreihenfolge","AN5-1 Einlaufen mit Torhüter am Seil und Anspiel","AW1-1 Einlaufen mit Nachmachen der Laufrichtung","AW2-1 Einlaufen mit Paarbildung nach Ansage","AW3-1 Einlaufen mit Begegnungsaufgaben","AW4-1 Einlaufen mit Nachmachen von Lauf- und Passbewegungen","AW5-1 Einlaufen mit Leader-Wechsel","KH-1 Einlaufen mit Belohnung und spielerische Erwärmung","KK-1 Zuspielvarianten im Zweierteam über das ganze Feld","TE03-1 Einlaufen mit Paarpass und Zahlenruf-Ecken"]],["03","Athletik",["239-2 Laufkoordination mit Sprungduell und Hütchenacht","239-8 Abschlusssprint mit Leibchen in den Kreis","252-2 Sprintwettkampf mit Hütchenfarben, Städten und Obstsorten","277-2 Laufkoordination mit Hürde, Seitwärtslauf und Leiter","287-2 Hürden-Reifen-Parcours","287-8 Abschlusssprint Dreierreihe mit Leibchen und Reifen","354-2 Sprintwettkampf Slalom mit Ballwechsel","510-2 Bierdeckel-Wendewettkampf","582-2 Sprintwettkampf in der Kette","ABW2-4 Sprintwettkampf um vier Hütchen mit gleicher Blickrichtung","ABW4-4 Sprintwettkampf durch das enge Hütchentor","ABW5-3 Sprintwettkampf Hand in Hand um das Hütchen","ABW6-5 Sprintwettkampf gegen den Fänger an der Linie","AN2-7 Abschlusssprint Linienlauf gegen einen Fänger","AN4-7 Abschlusssprint Hand in Hand um das Hütchen","AN5-7 Sprintstaffel um vier Hütchen","AW2-3 Seitwärtsbewegung in der Koordinationsleiter mit Pfiffsprint","AW2-4 Seilspringen mit Varianten und Laufbahnen","AW3-2 Seilspringen im Kreis mit Slalomläufer","AW3-7 Abschlusssprint Ballkisten-Staffel","DS-2 Antritt zum Leibchen mit Gang- und Reaktionsvarianten","Fitnesstraining-Elemente-2026-08-25","TE03-2 Sprintwettkampf Schwarz und Weiß"]],["04","Koordination & Konzentration",["252-3 Koordination mit zwei Bällen im Kreis","252-5 Prellen und Hütchensprint zu dritt","462-2 Laufkoordination Prellen zum gerufenen Ziel","462-3 Ballgewöhnung Abklatschen und Ball erlaufen","489-3 Schrittfolge am Reifen mit Pass und Ballkreisen","582-7 Finger-Zahlen und Ball-Reaktion","GS-1 Technik-Basics Prellmove und Handwechsel auf Signal","Koordination & Athletik","Reifen-Koordination mit Ball"]],["05","Passen",["236-3 Ballgewöhnung in drei Stationen mit Pyramide, Reifen und Hütchenacht","236-4 Passkreislauf mit Sidesteps, Reifenlauf und Pyramidenwurf","239-4 Stoßbewegung mit Pass, Rückpass und Wurftäuschung","277-3 Anspiel in den Lauf aus vier Startpunkten","287-3 Passen in der Bewegung mit Positionswechsel im Uhrzeigersinn","296-3 Doppelpass mit langem Ball in den Lauf","316-3 Würfelziel mit Passen von Reifen zu Reifen","346-3 Doppelpass durch Reifen mit Schaumstoffbalken und Matte","354-3 Pässe mit Handball und Tennisball","489-4 Doppelpässe in Reifen mit drei Bällen","510-3 Doppelpässe mit Spieler in der Mitte","582-3 Ballgewöhnung Auftakt und Kreuzen Rückraum mit Außen","ABW1-3 Anstoßen und Passen im Kreuz aus vier Gruppen","ABW2-3 Seitschritt-Achter durch Hütchen mit Pässen","ABW3-3 Dreieckspass mit Richtungswechsel auf Zuruf","ABW4-3 Passen mit ausgelassener Station","ABW5-4 Anstoßen und Passen im Kreuz mit Halbkreislauf","ABW6-3 Pass in den Lauf im Bogen mit Gruppenwechsel","AN2-3 Passspiel gegen zwei anlaufende Abwehrspieler","AN3-3 Einläufer von außen im Rückraumpassspiel","AN4-3 Kreuzen im Rückraum mit Positionstausch","AN5-3 Anlaufen ohne Ball mit Sprint und Gegengruppe","AW2-5 Passfolge um Hütchen mit Freilaufen","AW3-3 Stoßen und Passen im Kreislauf","GS-2 Technik-Basics im Zweierteam mit Verlagern, Körperkontakt und Hochspiel nach hinten","GS-3 Technik-Basics in der Dreiergruppe mit Anstoßen und Kreuzen auf Signal","GS-4 Passspiel mit Verlagern und Kreuzen von Rückraum Mitte und Rückraum links","KH-2 Passen in der Vorwärtsbewegung mit turnerischen Zusatzaufgaben","KK-2 Pass- und Fangvariationen mit Täuschung mit Ball","KK-3 Pass- und Fangvariationen mit Täuschung ohne Ball","KK-4 Kreuzen, Rückpass und Kreuzen im Zweierteam","Passen & Fangen","TE03-4 Wandpass ins Viereck mit Matte und Leiter"]],["06","Werfen",["236-7 Wurfserie mit Kreuzbewegung im Kontinuum","239-6 Wurfserie im Stationsbetrieb mit Liegestütz und Jonglieren","239-7 Wurfwettkampf Torhüter gegen Feldspieler auf Turnkisten-Ziele","252-7 Wurfserie mit Kistensprung und Farbansage","316-5 Wurfserie mit Würfel und Wurfpositionen","359-3 Koordinationsleiter mit Pass an den Kasten und Wurf auf Hütchen","359-5 Sprungwurf-Wettkampf mit Kreuzbewegung gegen Block","359-6 Wurf von außen und Sprungwurf über den Block","359-7 Wurfserie mit Purzelbaum und zweitem Ball","442-4 Wurfserie mit Täuschung und Leibchen-Aufgabe","489-6 Abschlussspiel Torhüter gegen Feldspieler","510-5 Wurfserie Nachwurf von außen nach Rückraumwurf","510-6 Wurfserie Nachwurf vom Kreis nach Rückraumwurf","AN4-5 Wurfserie über den Block mit Koordinationsleiter","KH-5 Wurftraining im Grundablauf Übergang von Rückraum links und rechts","Wurf"]],["07","Zweikampf",["1-gegen-1 Angriff","1v1_matte_gegenstoss_uebung","442-5 1gegen1 mit Reifen-Zusatzaufgabe","442-6 1gegen1 mit Hütchen-Ansage und Reifen-Sprüngen","462-6 1gegen1 nach Farbansage mit Ballsuche","ABW1-5 1gegen1 mit Hütchenziel im Kreis und Verschieben","ABW2-6 Hütchen verteidigen im 1gegen1 ohne und mit Ball","ABW2-7 Abwehr nach außen gegen den Außenwurf","ABW2-8 1gegen1 im begrenzten Feld mit Anspielstationen","ABW3-5 Heraustreten und Zurückdrängen in der Dreiecksbewegung","ABW5-6 1gegen1 mit Zurücklaufen zum Kreis und Neustart","AN1-4 Stoßen mit Entscheidung auf Außen und Rückraum","AN5-5 Koordinationsleiter und Ballsprint mit anschließendem 1gegen1","AN5-8 Ballsprint und 1gegen1 mit Pfostenberührung","AW1-3 Ball in den Lauf mit Ballsicherung und aktivem Abdrängen","AW1-5 Abwehr gegen Kreisläuferanspiel und Wurfblock mit Konter","AW2-2 Schiebekampf im Kreis","AW2-7 1gegen1 gegen Hütchenlinie mit Konterkreislauf","AW3-5 1gegen1 Fuß auf die Linie mit Punktwertung","AW4-3 1gegen1 Hütchen berühren verhindern","AW4-5 Abwehr gegen Durchbruch an den Kreis mit Konter","Dribbling","DS-1 Verlagern mit Ball im Wettlauf um die Pylone"]],["08","Tempospiel",["266-3 Konterlauf mit langem Pass und Zwanzig-Pässe-Wettkampf","266-5 Gegenstoß mit Wurf über den Block und Konter","266-6 3gegen2 nach Gegenstoß mit Rückpass","266-7 Gegenstoß 2gegen2 mit langem Ball oder kurzem Pass","287-6 3gegen3 mit Konter nach Ballgewinn","296-5 Konter mit präzisen Pässen durch zwei Hütchentore","296-6 Nummernruf mit Gegenstoß im 2gegen1","296-7 Kartenspiel mit Gegenstoß im 3gegen3","302-3 Pass- und Sprintkontinuum mit langem Pass","302-5 Wurfserie mit kurzem und langem Gegenstoß und langem Kreuzen","354-5 Wurfserie mit Doppelpass und Gegenstoß","AN5-9 Angriff in der 2. Welle gegen zwei Abwehrspieler","gegenstoss_doppelfeld_uebung","TE03-6 Wurfserie mit Nord-Süd-Kommando und Konter"]],["09","kooperatives Spiel",["1vs2 auf 3x3m Spielfeld","252-8 2gegen2 nach Hütchenparcours und Ballsprint","277-5 Schnelle Mitte mit Purzelbaum-Startsignal und Anspielpunkt","277-6 Schnelle Mitte mit Auftakt, Kreuzen und Durchbruch","277-7 Schnelle Mitte mit Sperre am Kreis","287-5 2gegen2 durch das Hütchentor mit Gegenbewegung","302-6 Langes Kreuzen im 3gegen2 mit Gegenstoß","302-7 Langes Kreuzen im 4gegen3 mit Kreisläufer","316-6 Freilaufen im Korridor gegen zwei Abwehrspieler","316-7 3gegen2 im Korridor mit Pass in den freien Korridor","346-5 Doppelpass mit Kreisläufer gegen passive Abwehr","346-6 2gegen2 mit Pass in die Tiefe und Doppelpass","346-7 3gegen3 mit zwei Rückraumspielern und Kreisläufer","354-6 Kreuzen im Kontinuum mit Wurf über den Block","354-7 Kreuzen mit Block, Bodenpass durchs Stangentor und Kreisläuferwurf","3vs4 im 9m-Raum","442-7 2gegen2 mit Zusatzangriff","462-7 2gegen2 nach Ballsprint zu den Turnkisten","4vs5 auf 3x3m Spielfeld","582-5 3gegen2 Kreuzen Rückraum mit Außen und Gegenbewegung","ABW1-6 2gegen2 mit Anspielstation und Hütchenziel","ABW1-7 Heraustreten gegen den Außenanspieler und Übernehmen des Kreisläufers","ABW3-6 2gegen2 auf der Matte mit fünf Aktionen","ABW3-7 2gegen2 mit Anspielern ohne und mit Kreuzen","ABW4-6 2gegen2 mit Kreisläufer auf dem Schaumstoffbalken","ABW4-7 3gegen3 mit Übergeben gegen die Passrichtung und Konter","ABW4-8 Abwehrwege bei Ballbesitz rechts und links","ABW5-7 Abwehrzuordnung bei Ballbesitz links und rechts","ABW6-6 2gegen2 mit Kreuzen oder Außendurchbruch","ABW6-7 Abwehrwege bei Ballbesitz rechts und links mit Blockieren","ABW6-8 Komplette 3-2-1-Abwehr bei Ballbesitz auf allen Positionen","AN1-5 Stoßen von Mitte über Halb auf Außen mit Durchbruch oder Pass","AN1-6 Stoßen von Außen über Halb auf Mitte mit Durchbruch oder Pass","AN2-5 1gegen1 oder Pass nach außen mit zwei Torhütern","AN3-5 Einläufer von außen gegen Abwehr in Hütchentoren","AN3-6 Einläufer und Durchbruch zwischen den Abwehrspielern","AN3-7 Einläufer mit gegenläufigem Kreisläufer","AW1-6 4gegen3 mit Kreisläufer und Konter","AW3-6 3gegen3 mit Übergeben, Übernehmen und Begleiten","AW4-6 3gegen3 mit Übergang gegen die Passrichtung","AW4-7 4gegen4 mit Kreisläufer und Abwehrverschieben","AW5-3 Viereck-Passspiel gegen zwei Abwehrspieler unter Druck","AW5-6 3gegen3 mit defensivem Wurfblock und Eckenübergabe","DS-4 Verlagern RL und RR vom 1gegen1 zum 3gegen2","DS-5 Timing und Passspiel aus der Bewegung mit zwei Aktionen nacheinander","DS-6 Auftakt Positionswechsel RL mit LA (RR mit RA)","DS-7 Auftakt Passtäuschung von Linksaußen und Rechtsaußen","GS-10 4gegen4 mit Parallelpass auf die zweite Halbspielerin","GS-6 2gegen1 mit Torwurf oder Kreuzen","GS-7 2gegen2 mit Kreuzen oder Parallelpass","GS-8 3gegen2 mit Rückensperre und Wechselsperre der Kreisspielerin","GS-9 3gegen3 mit allen erarbeiteten Optionen","KH-4 Schlagwurfschulung 2gegen1 mit Block-Entscheidung","KH-6 Wurf- und Entscheidungstraining im Grundablauf Übergang von Rückraum Mitte","KH-7 Grundspiel 3gegen2 mit Berührregel","KH-8 Grundspiel 3gegen2 mit Übergängen","KK-6 Kreisanspiele nach Sperre gegen passive Vorne-Mitte-Abwehr","KK-7 Kreisanspiele nach Sperre gegen halbaktive Vorne-Mitte-Abwehr","KK-8 Kreisanspiele nach Sperre gegen halbaktive Vorne-Mitte- und Hinten-Mitte-Abwehr","TE03-7 Würfel-Gegenstoß mit anschließendem 2gegen2","Überzahl-Spielformen (2v1 & 4v3)"]],["10","Spielformen",["236-2 Wurfspiel auf die Handball-Pyramide","236-8 Kreuzen-Wurfserie gegen Memory-Wettkampf","236-9 Abschlussspiel auf die Pyramide mit Konter","239-3 Wandball-Parteiball mit Strecksprung-Strafe","252-4 Ablegespiel mit koordinativen Zusatzaufgaben","266-2 Mattenspiel mit Hallenhälften-Wechsel","277-8 Abschlussspiel 6gegen6 mit Schneller Mitte","287-7 4gegen4 mit Wurfkorridor und sofortiger Gegenbewegung","296-2 Parteiball mit fünf Pässen und Konter auf Medizinbälle","296-8 Abschlussspiel von 1gegen0 bis 5gegen5","302-2 Würfelspiel mit Schaumstoffwürfel und Torauslinie","302-8 Abschlussspiel 4gegen4 mit zweiter Welle","316-2 Ballsammelspiel mit Prellen in farbige Reifen","316-8 3gegen3 im Korridor mit Außen-Erweiterung","346-2 Dreiermannschaften-Spiel mit Spielgerätwechsel und Passfolge","346-8 4gegen4 mit Pflichtpass in die Tiefe","354-8 Abschlussspiel Wurfkorridore gegen Prellparcours","359-2 Parteiball mit Wurf auf gepolsterte Turnkisten","359-8 Abschlusswettbewerb Basketballkorb, Tor und Fußball","442-2 Bälle verteilen (Passwettkampf mit Reifen)","462-4 Doppelpässe und Ballsuche mit Wurf auf Pylonen","489-2 Ballverteiler-Spiel mit Prell-Slalom um die Reifen","489-5 Sprint- und Wurfwettkampf mit Reifen und Zielkiste","510-7 Abschlussspiel 3gegen3 mit Sieben-Pässe-Regel","582-6 5gegen5 mit Auftaktbewegung Kreuzen","ABW1-2 Parteiball mit Hütchen-Umlaufen nach jedem Pass","ABW1-8 Abschlussspiel mit offensiver Abwehr ab neun Metern","ABW2-2 Überzahl-Fangspiel fünf gegen drei","ABW2-9 Abschlussspiel mit offensiver Abwehr ab neun Metern","ABW3-2 Parteiball mit Hütchentor und Kiste","ABW3-8 Abschlussspiel mit Manndeckung ab der Mittellinie","ABW4-2 Mattenspiel mit Punkt für Anspiel auf die Matte","ABW5-2 Parteiball mit Fuß im Reifen","ABW5-8 Abschlussspiel in der 3-2-1-Abwehr","ABW6-2 Rugby-Variante mit Ablegen auf der Matte","AN1-2 Parteiball mit Ablegen auf der Mattenbahn","AN1-7 Abschlussspiel 5gegen5 mit wachsender Abwehr","AN2-2 Fußball in Paaren an der Hand","AN2-6 Abschlussspiel 3gegen3 mit Spielerwechsel über die Seitenlinie","AN3-2 Matten-Eimer-Spiel","AN3-8 Abschlussspiel mit doppelt zählenden Einlauftoren","AN4-2 Parteiball mit richtiger und falscher Hand","AN4-6 Abschlussspiel mit doppelt zählenden Rückraumtoren","AN5-2 Parteiball in zwei Feldern mit Ablegen","AW1-2 Dreiermannschaften-Spiel mit Rollenwechsel Angriff und Abwehr","AW1-7 Abschlussspiel 6gegen6 mit Punkt für Kontertor","AW2-8 Abschlussspiel 2gegen2 nach Ballsprint","AW4-2 Fangspiel mit Ball und gefährdetem Spieler","AW4-8 Abschlussspiel 6gegen6 gegen die 3-2-1 mit Punktwertung","AW5-2 Leibchen-Fangspiel mit Abwehrhaltung","AW5-7 Abschlussspiel 6-0 mit Punkten für Würfe vor der 9-m-Linie","Beachhandballprinzipien in der Halle","DS-3 Linienball mit Passregel","TE03-3 Hütchentor-Passspiel mit Linienansage","TE03-8 Abschlussspiel mit gerufener Zahl und Richtung"]],["11","Torwart",["236-5 Torhüter einwerfen mit Serie aus Pass und Wurf","236-6 Torhüter-Serie mit Heber","239-5 Torhüter einwerfen mit Seitwärtsbewegung zum Pfosten","252-6 Torhüter einwerfen mit Farbansage für den Torhüter","266-4 Torhüter einwerfen nach langen Pässen aus den Ecken","277-4 Torhüter einwerfen im Vierer-Wurfzyklus","287-4 Torhüter einwerfen nach 1gegen1 um das Hütchen","296-4 Torhüter einwerfen mit Medizinbällen und Konter","302-4 Torhüter einwerfen mit Konter und langem Kreuzen","316-4 Torhüter einwerfen mit Dreierserie von fünf Positionen","346-4 Torhüter einwerfen mit Doppelpass auf den Kreisläufer","354-4 Torhüter einwerfen mit Dreierserie von drei Werfern","359-4 Torhüter einwerfen mit Viererserie und Sprungwurf","442-3 Torhüter einwerfen mit Anspielern im Reifen","462-5 Torhüter einwerfen mit Doppelpass an der Fahnenstange","510-4 Torhüter einwerfen mit Kreuzauftakt und Gegenstoß","582-4 Torhüter einwerfen mit Lauftäuschung im Rückraum","ABW1-4 Torhüter einwerfen mit Zurückdrängen des Werfers","ABW2-5 Torhüter einwerfen mit diagonalem Anlauf und Sprungwurf","ABW3-4 Torhüter einwerfen nach 1gegen1 mit Abdrängen","ABW4-5 Torhüter einwerfen nach Reifen- und Pommes-Parcours","ABW5-5 Torhüter einwerfen nach Zurückdrängen und Prellen ums Hütchen","ABW6-4 Torhüter einwerfen mit Heraustreten und Korridorwurf","AN1-3 Torhüter einwerfen mit Hütchenlauf von außen","AN2-4 Torhüter einwerfen mit Lauftäuschung und 1gegen1","AN3-4 Torhüter einwerfen im Bogen um zwei Hütchen","AN4-4 Torhüter einwerfen mit Anlauf von der Mittellinie","AN5-4 Torhüter einwerfen kurz und lang mit Torhüterpass","AN5-6 Torhüter-Wettkampf mit Bogenwurf","AW1-4 Torhüter einwerfen mit Wurftäuschung, Heraustreten und Kreuzen","AW2-6 Torhüter einwerfen mit Vor- und Rückwärtslauf durch Hütchen","AW3-4 Torhüter einwerfen mit Hütchenkorridor und Konter","AW4-4 Torhüter einwerfen mit Schaumstoffbalken und anschließendem 1gegen1","AW5-4 Torhüter einwerfen mit Eckenübergabe lang und kurz","AW5-5 Eckenübergabe von Block und Torhüter nach Täuschung oder Kreuzen","GS-5 Torwart-Einwerfen mit Verlagern der Mittelspielerin gegen die Innenverteidigerin","KH-3 Torhüter einwerfen mit Balkenbahn, Prellmove um die Matte und Rückpass","KK-5 Torhüter einwerfen mit Würfen von Kreis links und rechts nach Anspiel aus dem Rückraum","TE03-5 Torhüter einwerfen in der Seitwärtsbewegung"]]];
+
+/* Grobstruktur einer Trainingseinheit (Second Brain: Trainingsgestaltung.md) */
+const PHASEN = [
+  {key:"start", nr:"1", name:"Start", bereich:"20–30 min", min:25,
+    ziel:"Aufwärmen & athletische Grundlagen",
+    tipp:"Aufwärmen (mit Koordinationsübungen), Mobilisieren, Stabilisieren, Kräftigen, Koordination, Laufen & Prellen, Passen.",
+    kats:["02","03","04","05"]},
+  {key:"basis", nr:"2", name:"Basis", bereich:"30 min", min:30,
+    ziel:"Spielerische Grundlagen – 2–3 Übungen + TW einwerfen",
+    tipp:"Schwerpunkt bilden: nicht 2 (komplexe) Techniken in einer Einheit. Pass- und Laufwege eindeutig vorgeben, viele Wiederholungen, individuell arbeiten (1v1 / 2v1 / 2v2), Vorbelastungen einbauen, viele Spieler beschäftigen.",
+    kats:["05","06","07","11","04"]},
+  {key:"zone", nr:"3", name:"Grund- & Zonenspiel", bereich:"15–25 min", min:20,
+    ziel:"Umsetzung der Basisinhalte in Kleingruppen",
+    tipp:"3v2, 4v3, 3v3, 4v4. Von einfach (viel Platz, Überzahl) zu schwieriger, mehr Entscheidungsoptionen, Komplexität steigern, athletisch fordernd – nicht herumstehen.",
+    kats:["09","08","07"]},
+  {key:"ziel", nr:"4", name:"Zielspiel", bereich:"15 min", min:15,
+    ziel:"Umsetzung des Erlernten im Mannschaftsspiel",
+    tipp:"5v5 oder 6v6.",
+    kats:["10","09"]},
+  {key:"abschluss", nr:"5", name:"Abschluss (optional)", bereich:"ggf.", min:5,
+    ziel:"Ausklingen des Trainings",
+    tipp:"Wurfwettbewerbe, Mannschaftswettkampf, Staffellauf o. ä.",
+    kats:["03","10","06","02"]}
+];
+function phaseOf(key){ return PHASEN.find(p => p.key === key); }
+function katCount(){ return KATALOG.reduce((n, k) => n + k[2].length, 0); }
+function katLabel(nr){ const k = KATALOG.find(k => k[0] === nr); return k ? k[1] : ""; }
+
+let pdraft = null;
+function blankPlan(){
+  const phasen = {}, min = {};
+  PHASEN.forEach(p => { phasen[p.key] = []; min[p.key] = p.min; });
+  return {id:uid(), date:today(), titel:"", phasen, min, doku:null};
+}
+function normPlan(p){
+  PHASEN.forEach(ph => { if(!p.phasen[ph.key]) p.phasen[ph.key] = []; if(p.min[ph.key] == null) p.min[ph.key] = ph.min; });
+  return p;
+}
+function planExercises(p){
+  const out = [];
+  PHASEN.forEach(ph => p.phasen[ph.key].forEach(e => { if(e.name.trim()) out.push({phase:ph.key, name:e.name.trim(), erw:e.erw || "", kat:e.kat || ""}); }));
+  return out;
+}
+function planMinutes(p){
+  return PHASEN.reduce((n, ph) => n + (p.phasen[ph.key].some(e => e.name.trim()) ? num(p.min[ph.key]) : 0), 0);
+}
+
+/* --- Liste --- */
+function planungView(){
+  const plans = [...state.plans].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  let html = `<div class="newbtns"><button class="btn" onclick="newPlan()">📝 Neue Trainingsplanung</button></div>`;
+  if(!plans.length){
+    return html + `<div class="empty">Noch keine Planung.<br>Stelle eine Einheit nach der Grobstruktur zusammen –<br>aus ${katCount()} Übungen des Katalogs.</div>`;
+  }
+  html += plans.map(p => {
+    const n = planExercises(p).length;
+    const done = state.events.some(e => e.id === p.doku);
+    return `<div class="card ev">
+      <div class="info" onclick="editPlan('${p.id}')" style="cursor:pointer">
+        <div class="title">📝 ${esc(p.titel || "Ohne Schwerpunkt")}${done ? '<span class="badge">✓ in Doku</span>' : ""}</div>
+        <div class="muted">${fmtDate(p.date)} · ${n} ${n === 1 ? "Übung" : "Übungen"} · ${planMinutes(p)} min</div>
+      </div>
+      <div class="actions">
+        <button class="btn sec small" onclick="planToTraining('${p.id}')" title="In Trainingsdokumentation übernehmen">➜ Doku</button>
+        <button class="btn ghost small" onclick="copyPlan('${p.id}')" title="Kopieren">📋</button>
+        <button class="btn danger small" onclick="delPlan('${p.id}')">🗑</button>
+      </div>
+    </div>`;
+  }).join("");
+  return html;
+}
+function newPlan(){ pdraft = blankPlan(); go("plan"); }
+function editPlan(id){
+  pdraft = normPlan(JSON.parse(JSON.stringify(state.plans.find(p => p.id === id))));
+  go("plan");
+}
+function copyPlan(id){
+  const c = normPlan(JSON.parse(JSON.stringify(state.plans.find(p => p.id === id))));
+  c.id = uid(); c.date = today(); c.doku = null;
+  state.plans.push(c); persist(); render(); toast("Planung kopiert ✓");
+}
+function delPlan(id){
+  const p = state.plans.find(p => p.id === id);
+  if(!confirm(`Planung „${p.titel || fmtDateShort(p.date)}“ wirklich löschen?`)) return;
+  state.plans = state.plans.filter(p => p.id !== id);
+  persist(); render();
+}
+
+/* --- Editor --- */
+function planForm(){
+  const d = pdraft;
+  const isNew = !state.plans.some(p => p.id === d.id);
+  let html = `<h2>${isNew ? "Neue Trainingsplanung" : "Planung bearbeiten"}</h2>
+  <div class="card">
+    <label>Datum</label>
+    <input type="date" value="${esc(d.date)}" oninput="pdraft.date=this.value">
+    <label>Schwerpunkt / Trainingsziel</label>
+    <input type="text" placeholder="z. B. Kreuzen im Rückraum" value="${esc(d.titel)}" oninput="pdraft.titel=this.value;refreshPlanSum()">
+  </div>`;
+  html += PHASEN.map(ph => phaseCard(ph)).join("");
+  html += `<h2>Überblick</h2><div class="card" id="psum">${planSumHtml()}</div>
+  <div class="formfoot">
+    <button class="btn ghost" onclick="pdraft=null;go('planung')">Abbrechen</button>
+    <button class="btn" onclick="savePlan(false)">💾 Speichern</button>
+  </div>
+  <button class="btn sec wide" onclick="savePlan(true)">➜ Speichern &amp; in Trainingsdokumentation übernehmen</button>
+  <button class="btn ghost wide" onclick="exportPlanMd()">📄 Als MD exportieren</button>`;
+  return html;
+}
+function phaseCard(ph){
+  const list = pdraft.phasen[ph.key];
+  return `<h2>${ph.nr} · ${esc(ph.name)} <span class="muted">(${esc(ph.bereich)})</span></h2>
+  <div class="card">
+    <div class="row" style="margin-bottom:4px">
+      <div class="muted" style="flex:1">🎯 ${esc(ph.ziel)}</div>
+      <div class="row" style="flex:0 0 auto;gap:6px"><input type="number" min="0" max="120" inputmode="numeric" value="${esc(pdraft.min[ph.key])}" oninput="setPMin('${ph.key}',this.value)" style="width:64px;padding:7px 8px"><span class="muted">min</span></div>
+    </div>
+    <details><summary class="muted" style="cursor:pointer">Hinweise zur Phase</summary><div class="exdesc">${esc(ph.tipp)}</div></details>
+    ${list.map((e, i) => planExRow(ph.key, e, i, list.length)).join("")}
+    <div class="row" style="margin-top:10px">
+      <button class="btn sec small" onclick="pkOpen('${ph.key}')">📚 Aus Katalog</button>
+      <button class="btn ghost small" onclick="addPEx('${ph.key}')">✎ Eigene Übung</button>
+    </div>
+  </div>`;
+}
+function planExRow(key, e, i, n){
+  return `<div class="prow">
+    <div class="row" style="margin-bottom:6px">
+      <div class="muted" style="font-size:.75rem">${e.kat ? esc(katLabel(e.kat)) : "Eigene Übung"}</div>
+      <div class="mv" style="flex:0 0 auto">
+        <button class="btn ghost small" ${i === 0 ? "disabled" : ""} onclick="movePEx('${key}',${i},-1)" aria-label="nach oben">▲</button>
+        <button class="btn ghost small" ${i === n - 1 ? "disabled" : ""} onclick="movePEx('${key}',${i},1)" aria-label="nach unten">▼</button>
+        <button class="btn danger small" onclick="delPEx('${key}',${i})" aria-label="Übung entfernen">✕</button>
+      </div>
+    </div>
+    <input type="text" placeholder="Übung" value="${esc(e.name)}" oninput="setPEx('${key}',${i},'name',this.value)">
+    <input type="text" style="margin-top:6px" placeholder="Erwartung an die Spielerinnen (z. B. Abwehr blockt den Wurf)" value="${esc(e.erw || "")}" oninput="setPEx('${key}',${i},'erw',this.value);refreshPlanSum()">
+  </div>`;
+}
+function setPMin(key, v){ pdraft.min[key] = v; refreshPlanSum(); }
+function setPEx(key, i, f, v){ pdraft.phasen[key][i][f] = v; }
+function addPEx(key){ pdraft.phasen[key].push({name:"", erw:"", kat:""}); render(); }
+function delPEx(key, i){ pdraft.phasen[key].splice(i, 1); render(); }
+function movePEx(key, i, d){
+  const l = pdraft.phasen[key], j = i + d;
+  if(j < 0 || j >= l.length) return;
+  [l[i], l[j]] = [l[j], l[i]]; render();
+}
+function planSumHtml(){
+  const p = pdraft, ex = planExercises(p);
+  const warn = [];
+  if(!p.titel.trim()) warn.push("Noch kein Schwerpunkt benannt.");
+  const ohne = ex.filter(e => !e.erw.trim()).length;
+  if(ohne) warn.push(`${ohne} ${ohne === 1 ? "Übung hat" : "Übungen haben"} noch keine Erwartung an die Spielerinnen.`);
+  const basis = ex.filter(e => e.phase === "basis" && e.kat !== "11").length;
+  if(basis > 3) warn.push(`Basis hat ${basis} Übungen (außer Torwart) – Schwerpunkt bilden, besser 2–3.`);
+  if(!ex.length) warn.push("Noch keine Übungen gewählt.");
+  return `<b>${ex.length} ${ex.length === 1 ? "Übung" : "Übungen"} · ${planMinutes(p)} min</b>
+    <div class="muted">Richtwert Grobstruktur: ca. 90 min</div>
+    ${warn.length ? `<div class="exerw" style="margin-top:8px">💡 ${warn.map(esc).join("<br>💡 ")}</div>` : `<div class="muted" style="margin-top:6px">✓ Grundsätze der Trainingsgestaltung erfüllt</div>`}`;
+}
+function refreshPlanSum(){ const el = document.getElementById("psum"); if(el) el.innerHTML = planSumHtml(); }
+function savePlan(thenDoku){
+  const d = pdraft;
+  if(!d.date){ toast("Bitte Datum angeben"); return; }
+  PHASEN.forEach(ph => { d.phasen[ph.key] = d.phasen[ph.key].filter(e => e.name.trim()); });
+  const i = state.plans.findIndex(p => p.id === d.id);
+  if(i >= 0) state.plans[i] = d; else state.plans.push(d);
+  persist();
+  pdraft = null;
+  if(thenDoku){ planToTraining(d.id); return; }
+  go("planung");
+  toast("Planung gespeichert ✓");
+}
+
+/* --- Übernahme in die Trainingsdokumentation --- */
+function applyPlan(planId){
+  const p = state.plans.find(p => p.id === planId);
+  const prev = draft.planId && state.plans.find(x => x.id === draft.planId);
+  if(prev && prev.doku === draft.id) prev.doku = null;
+  draft.uebungen =planExercises(p).map(e => ({name:e.name, bew:0, notiz:"", phase:e.phase, erw:e.erw}));
+  draft.ziel = p.titel || "";
+  draft.planId = p.id;
+  if(p.date) draft.date = p.date;
+  p.doku = draft.id;
+  persist();
+}
+function planToTraining(id){
+  const p = state.plans.find(p => p.id === id);
+  if(!planExercises(p).length){ toast("Die Planung hat noch keine Übungen"); return; }
+  if(p.doku && state.events.some(e => e.id === p.doku)){
+    toast("Schon in der Doku – öffne das Training");
+    editEvent(p.doku); return;
+  }
+  blankTraining();
+  applyPlan(id);
+  go("training");
+  toast("Planung übernommen ✓ – jetzt Anwesenheit & Bewertung erfassen");
+}
+function applyPlanFromForm(id){
+  if(!id) return;
+  if(draft.uebungen.some(u => u.name.trim()) && !confirm("Die bisher eingetragenen Übungen werden durch die Planung ersetzt. Fortfahren?")){ render(); return; }
+  applyPlan(id);
+  render();
+}
+
+/* --- Katalog-Auswahl (Bottom-Sheet) --- */
+let pk = null;
+function pkOpen(key){
+  pk = {key, q:"", kat:"emp", items:[]};
+  const el = document.getElementById("picker");
+  el.innerHTML = `<div class="sheet">
+    <div class="sheethead"><b>${esc(phaseOf(key).name)}: Übung wählen</b><button class="btn small" onclick="pkClose()">Fertig</button></div>
+    <input type="text" id="pkq" placeholder="Suchen …" autocomplete="off" oninput="pk.q=this.value;pkUpdate()">
+    <div class="chips" id="pkchips"></div>
+    <div class="sheetlist" id="pklist"></div>
+  </div>`;
+  el.classList.add("show");
+  document.body.style.overflow = "hidden";
+  pkUpdate();
+}
+function pkClose(){
+  const el = document.getElementById("picker");
+  el.classList.remove("show"); el.innerHTML = "";
+  document.body.style.overflow = "";
+  pk = null;
+  render();
+}
+function pkSetKat(k){ pk.kat = k; pkUpdate(); document.getElementById("pklist").scrollTop = 0; }
+function pkUpdate(){
+  const ph = phaseOf(pk.key);
+  const q = pk.q.trim().toLowerCase();
+  const chips = [["emp", "Empfohlen"], ["all", "Alle"]].concat(KATALOG.map(k => [k[0], k[1]]));
+  document.getElementById("pkchips").innerHTML = chips.map(([k, l]) =>
+    `<button class="chip ${pk.kat === k ? "on" : ""}" onclick="pkSetKat('${k}')">${esc(l)}</button>`).join("");
+  const have = new Set(pdraft.phasen[pk.key].map(e => e.name));
+  const items = [];
+  const order = pk.kat === "emp" ? ph.kats : pk.kat === "all" ? KATALOG.map(k => k[0]) : [pk.kat];
+  order.forEach(nr => {
+    const k = KATALOG.find(k => k[0] === nr);
+    if(!k) return;
+    const label = k[1], names = k[2];
+    names.forEach(n => { if(!q || n.toLowerCase().includes(q)) items.push({nr, label, n}); });
+  });
+  const LIMIT = 150;
+  pk.items = items.slice(0, LIMIT);
+  let html = "", last = "";
+  pk.items.forEach((it, i) => {
+    if(it.nr !== last){ html += `<div class="sheetgrp">${esc(it.label)}</div>`; last = it.nr; }
+    html += `<button class="pkitem ${have.has(it.n) ? "have" : ""}" onclick="pkAdd(${i})"><span>${esc(it.n)}</span><b>${have.has(it.n) ? "✓" : "＋"}</b></button>`;
+  });
+  if(items.length > LIMIT) html += `<div class="muted" style="padding:10px;text-align:center">${items.length - LIMIT} weitere – Suche oder Kategorie eingrenzen</div>`;
+  if(!items.length) html = `<div class="empty">Keine Treffer.${pk.kat !== "all" ? `<br><button class="btn sec small" style="margin-top:10px" onclick="pkSetKat('all')">In allen Kategorien suchen</button>` : ""}</div>`;
+  document.getElementById("pklist").innerHTML = html;
+}
+function pkAdd(i){
+  const it = pk.items[i], list = pdraft.phasen[pk.key];
+  if(!it) return;
+  if(list.some(e => e.name === it.n)){ toast("Schon in dieser Phase"); return; }
+  list.push({name:it.n, erw:"", kat:it.nr});
+  pkUpdate();
+  toast("Hinzugefügt ✓");
+}
+
+/* --- MD-Export der Planung --- */
+function mdPlan(p){
+  let md = `# 📝 Trainingsplanung: ${p.titel || fmtDate(p.date)}\n\n## 📋 Info\n\n| Info | Details |\n|------|---------|\n| **Datum** | ${fmtDate(p.date)} |\n| **Schwerpunkt** | ${mdName(p.titel) || "–"} |\n| **Dauer** | ca. ${planMinutes(p)} min |\n`;
+  PHASEN.forEach(ph => {
+    const l = p.phasen[ph.key].filter(e => e.name.trim());
+    if(!l.length) return;
+    md += `\n---\n\n## ${ph.nr} · ${ph.name} (${num(p.min[ph.key])} min)\n\n*${ph.ziel}*\n\n| # | Übung | Erwartung an die Spielerinnen |\n|---|---|---|\n`;
+    l.forEach((e, i) => { md += `| ${i + 1} | ${e.kat ? `[[${e.name}]]` : mdName(e.name)} | ${mdName(e.erw) || "–"} |\n`; });
+  });
+  md += `\n---\n\n*Erstellt mit Handball-Tracker am ${fmtDateShort(today())}*\n`;
+  return md;
+}
+async function exportPlanMd(){
+  const p = JSON.parse(JSON.stringify(pdraft));
+  PHASEN.forEach(ph => { p.phasen[ph.key] = p.phasen[ph.key].filter(e => e.name.trim()); });
+  await shareOrDownload(mdPlan(p), `${p.date} Trainingsplanung.md`);
 }
 
 /* ---------- Start ---------- */
