@@ -1,4 +1,4 @@
-const CACHE = "handballtracker-v5";
+const CACHE = "handballtracker-v6";
 const ASSETS = ["./", "./index.html", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", (e) => {

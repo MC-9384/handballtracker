@@ -138,6 +138,7 @@ details summary{padding:4px 0}
 .pkitem b{color:var(--accent);font-size:1.1rem}
 .pkitem.have{color:var(--muted)}
 .pkitem.have b{color:var(--green)}
+  .skizze{display:block;width:100%;background:#fff;border-radius:8px;margin:0 0 8px}
 </style>
 </head>
 <body>
@@ -1363,7 +1364,60 @@ const UNITS = [
 
 /* ---------- Trainingseinheiten: Ansichten ---------- */
 let curUnit = null, openEx = null;
-function unitById(id){ return UNITS.find(u => u.id === id); }
+function allUnits(){ return BLOCKS.flatMap(b => b.einheiten.map(u => ({...u, group:b.block.id}))).concat(UNITS); }
+function unitById(id){ return allUnits().find(u => u.id === id); }
+
+/* ---------- Importierte Blöcke: nur auf diesem Gerät (IndexedDB), nicht im Code ---------- */
+let BLOCKS = [];
+function blockStore(mode, fn){
+  return new Promise((res, rej) => {
+    const open = indexedDB.open("handballtracker", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("blocks", {keyPath:"block.id"});
+    open.onerror = () => rej(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction("blocks", mode), req = fn(tx.objectStore("blocks"));
+      tx.oncomplete = () => { db.close(); res(req.result); };
+      tx.onabort = tx.onerror = () => { db.close(); rej(tx.error); };
+    };
+  });
+}
+async function loadBlocks(){
+  try{ BLOCKS = (await blockStore("readonly", s => s.getAll())).sort((a,b) => b.block.id.localeCompare(a.block.id)); }
+  catch(e){ toast("Importierte Blöcke konnten nicht geladen werden"); }
+  if(view === "einheiten" || view === "unit") render();
+}
+function checkBlock(d){
+  const id = v => typeof v === "string" && /^[\w-]+$/.test(v);
+  if(!d || d.typ !== "handballtracker-block" || !d.block || !id(d.block.id) || !Array.isArray(d.einheiten) || !d.einheiten.length) throw new Error("bad");
+  d.einheiten.forEach(u => {
+    if(!id(u.id) || !Array.isArray(u.ex) || UNITS.some(x => x.id === u.id)) throw new Error("bad");
+    u.ex.forEach(ex => {
+      if(!id(ex.id)) throw new Error("bad");
+      ex.skizzen = (ex.skizzen || []).filter(s => /^data:image\/(png|jpeg);base64,[A-Za-z0-9+\/=]+$/.test(s));
+    });
+  });
+  return d;
+}
+function blockImport(input){
+  const f = input.files[0];
+  if(!f) return;
+  const r = new FileReader();
+  r.onload = async () => {
+    let d;
+    try{ d = checkBlock(JSON.parse(r.result)); }catch(e){ toast("Keine gültige Block-Datei"); return; }
+    const alt = BLOCKS.some(b => b.block.id === d.block.id);
+    if(!confirm(`„${d.block.name}“ mit ${d.einheiten.length} Einheiten ${alt ? "ersetzen" : "importieren"}?`)) return;
+    try{ await blockStore("readwrite", s => s.put(d)); await loadBlocks(); toast("Block importiert ✓"); }
+    catch(e){ toast("Speichern fehlgeschlagen"); }
+  };
+  r.readAsText(f);
+  input.value = "";
+}
+async function delBlock(id){
+  if(!confirm("Diesen Block vom Gerät entfernen? Haken und Notizen bleiben gespeichert.")) return;
+  await blockStore("readwrite", s => s.delete(id));
+  await loadBlocks();
+}
 function uprog(unitId){
   if(!state.units) state.units = {};
   if(!state.units[unitId]) state.units[unitId] = {ex:{}, bew:0, fazit:""};
@@ -1384,11 +1438,17 @@ function unitStats(u){
   return {done, total: u.ex.length, avg: bewN ? (bewSum / bewN).toFixed(1) : null};
 }
 function einheitenView(){
-  let html = "";
-  [["b5","Trainingsblock 5 (05.01.–05.02.2027)"],["te","Ausgearbeitete Trainingseinheiten"]].forEach(([g, name]) => {
-    const us = UNITS.filter(u => u.group === g);
+  let html = `<div class="card">
+    <button class="btn sec" onclick="document.getElementById('blockfile').click()">⬆ Trainingsblock importieren</button>
+    <input type="file" id="blockfile" accept=".json" style="display:none" onchange="blockImport(this)">
+  </div>`;
+  const groups = BLOCKS.map(b => [b.block.id, esc(b.block.name), true])
+    .concat([["b5","Trainingsblock 5 (05.01.–05.02.2027)"],["te","Ausgearbeitete Trainingseinheiten"]]);
+  const units = allUnits();
+  groups.forEach(([g, name, imported]) => {
+    const us = units.filter(u => u.group === g);
     if(!us.length) return;
-    html += `<h2>${name}</h2>`;
+    html += `<h2>${name}${imported ? ` <button class="btn ghost small" onclick="delBlock('${g}')">🗑</button>` : ""}</h2>`;
     html += us.map(u => {
       const s = unitStats(u);
       const prog = s.done ? `${s.done}/${s.total} ✓${s.avg ? " · Ø " + s.avg + " ★" : ""}` : `${s.total} ${s.total === 1 ? "Übung" : "Übungen"}`;
@@ -1450,6 +1510,7 @@ function exRow(u, ex){
       </button>
     </div>
     ${open ? `<div class="pbody">
+      ${(ex.skizzen || []).map(s => `<img class="skizze" src="${s}" alt="Skizze">`).join("")}
       <div class="exdesc">${esc(ex.desc)}</div>
       ${ex.erwartung ? `<div class="exerw">💡 ${esc(ex.erwartung)}</div>` : ""}
       ${ex.quelle ? `<div class="muted" style="margin-bottom:8px">📎 ${esc(ex.quelle)}</div>` : ""}
@@ -1932,6 +1993,7 @@ async function exportPlanMd(){
 
 /* ---------- Start ---------- */
 render();
+loadBlocks();
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 </script>
 </body>
