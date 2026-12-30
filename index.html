@@ -1398,19 +1398,37 @@ function checkBlock(d){
   });
   return d;
 }
-function blockImport(input){
+let importStatus = "";
+function setImportStatus(t){
+  importStatus = t;
+  const el = document.getElementById("blockstatus");
+  if(el) el.textContent = t;
+}
+// Ohne confirm() für neue Blöcke: manche Handy-Browser unterdrücken Dialoge, dann passierte nichts
+async function blockImport(input){
   const f = input.files[0];
-  if(!f) return;
-  const r = new FileReader();
-  r.onload = async () => {
-    let d;
-    try{ d = checkBlock(JSON.parse(r.result)); }catch(e){ toast("Keine gültige Block-Datei"); return; }
-    const alt = BLOCKS.some(b => b.block.id === d.block.id);
-    if(!confirm(`„${d.block.name}“ mit ${d.einheiten.length} Einheiten ${alt ? "ersetzen" : "importieren"}?`)) return;
-    try{ await blockStore("readwrite", s => s.put(d)); await loadBlocks(); toast("Block importiert ✓"); }
-    catch(e){ toast("Speichern fehlgeschlagen"); }
-  };
-  r.readAsText(f);
+  if(!f){ setImportStatus("Keine Datei ausgewählt."); return; }
+  const info = `${f.name} (${Math.round(f.size / 1024)} KB)`;
+  let schritt = "Datei lesen";
+  try{
+    setImportStatus(`Lese ${info} …`);
+    const text = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.onerror = () => rej(r.error);
+      r.readAsText(f);
+    });
+    schritt = "Datei prüfen";
+    const d = checkBlock(JSON.parse(text));
+    schritt = "Speichern";
+    setImportStatus("Speichere …");
+    await blockStore("readwrite", s => s.put(d));
+    await loadBlocks();
+    setImportStatus(`Importiert ✓ ${d.block.name}`);
+    toast("Block importiert ✓");
+  }catch(e){
+    setImportStatus(`Fehler beim Schritt „${schritt}“: ${(e && (e.name + " – " + e.message)) || "unbekannt"} · ${info}`);
+  }
   input.value = "";
 }
 async function delBlock(id){
@@ -1441,6 +1459,7 @@ function einheitenView(){
   let html = `<div class="card">
     <button class="btn sec" onclick="document.getElementById('blockfile').click()">⬆ Trainingsblock importieren</button>
     <input type="file" id="blockfile" accept=".json" style="display:none" onchange="blockImport(this)">
+    <div class="muted" id="blockstatus" style="margin-top:8px">${esc(importStatus)}</div>
   </div>`;
   const groups = BLOCKS.map(b => [b.block.id, esc(b.block.name), true])
     .concat([["b5","Trainingsblock 5 (05.01.–05.02.2027)"],["te","Ausgearbeitete Trainingseinheiten"]]);
